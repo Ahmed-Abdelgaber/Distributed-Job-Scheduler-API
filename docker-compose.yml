@@ -1,11 +1,23 @@
 # Docker Compose configuration for the distributed job scheduler
-# TODO: Implement in Phase 10
-
-version: '3.8'
 
 services:
   # PostgreSQL database
-  # postgres:
+  postgres:
+    image: postgres:16-alpine
+    container_name: jobscheduler-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: jobscheduler
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   # RabbitMQ message broker
   # rabbitmq:
@@ -15,3 +27,6 @@ services:
 
   # Worker service
   # worker:
+
+volumes:
+  postgres_data:
