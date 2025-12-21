@@ -26,6 +26,29 @@ type WorkerConfig struct {
 	HealthPort string
 }
 
+type APIConfig struct {
+	Port string
+}
+
+type DatabaseConfig struct {
+	Host            string
+	Port            string
+	User            string
+	Password        string
+	Database        string
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+	MinConns        int
+}
+
+type RabbitMQConfig struct {
+	Host     string
+	Port     string
+	User     string
+	Password string
+}
+
 // DefaultWorkerConfig returns a WorkerConfig with sensible defaults
 func DefaultWorkerConfig() WorkerConfig {
 	return WorkerConfig{
@@ -36,6 +59,29 @@ func DefaultWorkerConfig() WorkerConfig {
 		PollInterval:        5 * time.Second,
 		JobChannelBuffer:    10,
 		HealthPort:          ":8081",
+	}
+}
+
+func DefaultDatabaseConfig() DatabaseConfig {
+	return DatabaseConfig{
+		Host:            "localhost",
+		Port:            "5432",
+		User:            "postgres",
+		Password:        "password",
+		Database:        "jobscheduler",
+		MaxOpenConns:    10,
+		MaxIdleConns:    5,
+		ConnMaxLifetime: 1 * time.Hour,
+		MinConns:        2,
+	}
+}
+
+func DefaultRabbitMQConfig() RabbitMQConfig {
+	return RabbitMQConfig{
+		Host:     "localhost",
+		Port:     "5672",
+		User:     "guest",
+		Password: "guest",
 	}
 }
 
@@ -81,6 +127,75 @@ func LoadWorkerConfig() WorkerConfig {
 
 	if v := os.Getenv("WORKER_HEALTH_PORT"); v != "" {
 		cfg.HealthPort = v
+	}
+
+	return cfg
+}
+
+func LoadDatabaseConfig() DatabaseConfig {
+	cfg := DefaultDatabaseConfig()
+
+	if v := os.Getenv("DATABASE_HOST"); v != "" {
+		cfg.Host = v
+	}
+
+	if v := os.Getenv("DATABASE_PORT"); v != "" {
+		cfg.Port = v
+	}
+
+	if v := os.Getenv("DATABASE_USER"); v != "" {
+		cfg.User = v
+	}
+
+	if v := os.Getenv("DATABASE_PASSWORD"); v != "" {
+		cfg.Password = v
+	}
+
+	if v := os.Getenv("DATABASE_NAME"); v != "" {
+		cfg.Database = v
+	}
+
+	if v := os.Getenv("DATABASE_MAX_OPEN_CONNS"); v != "" {
+		if count, err := strconv.Atoi(v); err == nil && count > 0 {
+			cfg.MaxOpenConns = count
+		}
+	}
+
+	if v := os.Getenv("DATABASE_MAX_IDLE_CONNS"); v != "" {
+		if count, err := strconv.Atoi(v); err == nil && count > 0 {
+			cfg.MaxIdleConns = count
+		}
+	}
+
+	if v := os.Getenv("DATABASE_CONN_MAX_LIFETIME_SECONDS"); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+			cfg.ConnMaxLifetime = time.Duration(secs) * time.Second
+		}
+	}
+
+	if v := os.Getenv("DATABASE_MIN_CONNS"); v != "" {
+		if count, err := strconv.Atoi(v); err == nil && count > 0 {
+			cfg.MinConns = count
+		}
+	}
+
+	return cfg
+}
+
+func LoadRabbitMQConfig() RabbitMQConfig {
+	cfg := DefaultRabbitMQConfig()
+
+	if v := os.Getenv("RABBITMQ_HOST"); v != "" {
+		cfg.Host = v
+	}
+	if v := os.Getenv("RABBITMQ_PORT"); v != "" {
+		cfg.Port = v
+	}
+	if v := os.Getenv("RABBITMQ_USER"); v != "" {
+		cfg.User = v
+	}
+	if v := os.Getenv("RABBITMQ_PASSWORD"); v != "" {
+		cfg.Password = v
 	}
 
 	return cfg

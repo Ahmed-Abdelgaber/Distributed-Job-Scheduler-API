@@ -14,7 +14,9 @@ import (
 	"github.com/hashicorp/go-set/v3"
 
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/config"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/domain"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/executor"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/queue"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/worker"
 )
 
@@ -24,12 +26,43 @@ func main() {
 
 	results := make(chan worker.WorkerResult)
 	healthCheck := make(chan worker.HealthCheck)
+	inprogress := make(chan queue.InProgressMessage)
 	ctx, cancel := context.WithCancel(context.Background())
 	var stuckCount atomic.Int32
 
-	// Create dispatcher with config values
-	dispatcher := worker.NewJSONDispatcher(cfg.PollInterval, cfg.JobChannelBuffer)
-	jobs := dispatcher.Start(ctx)
+	// Connect to RabbitMQ
+	rabbitMQ, err := queue.NewRabbitMQ()
+	if err != nil {
+		fmt.Printf("Failed to connect to RabbitMQ: %v\n", err)
+		os.Exit(1)
+	}
+	defer rabbitMQ.Close()
+
+	// Create Consumer
+	// Use WorkerCount as prefetch value for optimal parallel processing
+	consumer, err := queue.NewConsumer(rabbitMQ, cfg.WorkerCount)
+	if err != nil {
+		fmt.Printf("Failed to create consumer: %v\n", err)
+		os.Exit(1)
+	}
+	defer consumer.Close()
+
+	// Create Publisher
+	publisher, err := queue.NewPublisher(rabbitMQ)
+	if err != nil {
+		fmt.Printf("Failed to create publisher: %v\n", err)
+		os.Exit(1)
+	}
+	defer publisher.Close()
+
+	// Create dispatcher
+	// Note: RabbitMQDispatcher doesn't use PollBuffer, RabbitMQ handles buffering.
+	dispatcher := worker.NewRabbitMQDispatcher(consumer)
+	jobs, err := dispatcher.Start(ctx)
+	if err != nil {
+		fmt.Printf("Failed to start dispatcher: %v\n", err)
+		os.Exit(1)
+	}
 
 	// Create executor
 	webhookExecutor := executor.NewWebhookJobExecutor()
@@ -39,7 +72,7 @@ func main() {
 	for i := 1; i <= cfg.WorkerCount; i++ {
 		workerWg.Add(1)
 		w := worker.NewWorker(i, webhookExecutor, cfg.HealthCheckInterval)
-		go w.Start(ctx, jobs, &workerWg, results, healthCheck)
+		go w.Start(ctx, jobs, &workerWg, results, healthCheck, inprogress)
 	}
 
 	// WaitGroup for internal goroutines
@@ -59,7 +92,18 @@ func main() {
 						if !ok {
 							return
 						}
-						fmt.Printf("Job %s %s by worker %s: %s\n", result.JobID, result.Status, result.WorkerID, result.Message)
+						err := publisher.PublishResult(context.Background(), queue.ResultMessage{
+							JobID:        result.JobID,
+							Success:      result.Status == domain.JobStatusCompleted,
+							ErrorMessage: result.Message,
+							ExecutedAt:   time.Now(),
+							WorkerID:     result.WorkerID,
+						})
+						if err != nil {
+							fmt.Printf("Failed to publish result for job %s: %v\n", result.JobID, err)
+						} else {
+							fmt.Printf("Job %s %s by worker %s\n", result.JobID, result.Status, result.WorkerID)
+						}
 					default:
 						return
 					}
@@ -68,7 +112,40 @@ func main() {
 				if !ok {
 					return
 				}
-				fmt.Printf("Job %s %s by worker %s: %s\n", result.JobID, result.Status, result.WorkerID, result.Message)
+				err := publisher.PublishResult(context.Background(), queue.ResultMessage{
+					JobID:        result.JobID,
+					Success:      result.Status == domain.JobStatusCompleted,
+					ErrorMessage: result.Message,
+					ExecutedAt:   time.Now(),
+					WorkerID:     result.WorkerID,
+				})
+				if err != nil {
+					fmt.Printf("Failed to publish result for job %s: %v\n", result.JobID, err)
+				} else {
+					fmt.Printf("Job %s %s by worker %s\n", result.JobID, result.Status, result.WorkerID)
+				}
+			}
+		}
+	}()
+
+	// In-progress collector goroutine
+	internalWg.Add(1)
+	go func() {
+		defer internalWg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case message, ok := <-inprogress:
+				if !ok {
+					return
+				}
+				err := publisher.PublishInProgress(context.Background(), message)
+				if err != nil {
+					fmt.Printf("Failed to publish in-progress event for job %s: %v\n", message.JobID, err)
+				} else {
+					fmt.Printf("Job %s in progress by worker %s\n", message.JobID, message.WorkerID)
+				}
 			}
 		}
 	}()
@@ -141,8 +218,8 @@ func main() {
 	// 1. Cancel context to signal all goroutines to stop
 	cancel()
 
-	// 2. Stop dispatcher (waits for poll goroutine, then closes jobs channel)
-	dispatcher.Stop()
+	// 2. Stop dispatcher (RabbitMQ handles its own close if channels are derived, but we close via context cancel)
+	// RabbitMQDispatcher doesn't have a Stop() method because it relies on ctx.Done() in Consumer. Start returned just a channel.
 
 	// 3. Wait for all workers to finish processing
 	workerWg.Wait()

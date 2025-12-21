@@ -8,7 +8,7 @@ import (
 )
 
 // Job domain model and related types
-// TODO: Implement in Phase 2
+
 type JobStatus string
 
 const (
@@ -28,18 +28,18 @@ const (
 )
 
 type Job struct {
-	ID            uuid.UUID
-	Type          JobType
-	Status        JobStatus
-	Payload       json.RawMessage
-	ScheduledAt   *time.Time
-	CreatedAt     *time.Time
-	UpdatedAt     *time.Time
-	DeletedAt     *time.Time
-	StartedAt     *time.Time
-	FinishedAt    *time.Time
-	RetryCount    int
-	MaxRetries    int
-	Error         string
-	CorrelationID uuid.UUID
+	ID            uuid.UUID       `json:"id"`
+	Type          JobType         `json:"type"`
+	Status        JobStatus       `json:"status"`
+	Payload       json.RawMessage `json:"payload"`
+	ScheduledAt   *time.Time      `json:"scheduled_at"`
+	CreatedAt     *time.Time      `json:"created_at"`
+	UpdatedAt     *time.Time      `json:"updated_at"`
+	DeletedAt     *time.Time      `json:"deleted_at,omitempty"`
+	StartedAt     *time.Time      `json:"started_at,omitempty"`
+	CompletedAt   *time.Time      `json:"completed_at,omitempty"` // Matches DB column
+	RetryCount    int             `json:"retry_count"`
+	MaxRetries    int             `json:"max_retries"`
+	ErrorMessage  *string         `json:"error_message,omitempty"` // Pointer to handle NULL
+	CorrelationID uuid.UUID       `json:"correlation_id"`
 }

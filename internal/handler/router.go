@@ -1,14 +1,14 @@
 package handler
 
 // Gin router setup and route registration
-// TODO: Implement in Phase 2
+
 import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
 
-func SetupRouter() *gin.Engine {
+func SetupRouter(jobHandler *JobHandler) *gin.Engine {
 	router := gin.Default()
 
 	// Register routes
@@ -19,11 +19,11 @@ func SetupRouter() *gin.Engine {
 
 	// Register job routes
 	job := api.Group("/jobs")
-	job.POST("", createJobHandler)
-	job.GET("", listJobsHandler)
-	job.GET("/:id", getJobHandler)
-	job.PUT("/:id", updateJobHandler)
-	job.DELETE("/:id", deleteJobHandler)
+	job.POST("", jobHandler.CreateJobHandler)
+	job.GET("", jobHandler.ListJobsHandler)
+	job.GET("/:id", jobHandler.GetJobHandler)
+	job.PUT("/:id", jobHandler.UpdateJobHandler)
+	job.DELETE("/:id", jobHandler.DeleteJobHandler)
 
 	return router
 }

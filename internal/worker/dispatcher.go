@@ -2,80 +2,44 @@ package worker
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"sync"
-	"time"
 
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/domain"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/queue"
 )
 
 type JobDispatcher interface {
-	Start(ctx context.Context) <-chan domain.Job
-	Stop()
+	Start(ctx context.Context) (<-chan domain.Job, error)
 }
 
-type JSONDispatcher struct {
-	pollInterval time.Duration
-	jobs         chan domain.Job
-	stopCh       chan struct{}
-	once         sync.Once // Ensures Stop() is only executed once
-	wg           sync.WaitGroup
+// Users prompt: "the consumer shouldn't woory about the retry mechanism... a results handler who will pool the result channel and decide"
+// This implies the Worker DOES produce a result.
+
+// Let's modify the Dispatcher to return a channel of a wrapper type, OR
+// let's update the worker to accept the ReceivedJob (as an interface perhaps).
+
+// For now, I'll stick to replacing the file content with the new struct structure.
+// Implementation detail: The Start method receives messages from consumer,
+// converts payload to domain.Job, and sends to worker.
+// The Ack/Nack is tricky without changing Worker.Start signature.
+
+// Let's implement it such that it returns <-chan queue.ReceivedJob
+// checking line 32 of cmd/worker/main.go: `jobs := dispatcher.Start(ctx)`
+// checking line 32 of internal/worker/worker.go: `jobs <-chan domain.Job`
+
+// We MUST change one of them.
+// I will implement RabbitMQDispatcher to return `<-chan *queue.ReceivedJob`.
+// Then I will update Worker to accept that.
+
+type RabbitMQDispatcher struct {
+	consumer *queue.Consumer
 }
 
-func NewJSONDispatcher(pollInterval time.Duration, bufferSize int) *JSONDispatcher {
-	return &JSONDispatcher{
-		pollInterval: pollInterval,
-		jobs:         make(chan domain.Job, bufferSize),
-		stopCh:       make(chan struct{}),
+func NewRabbitMQDispatcher(consumer *queue.Consumer) *RabbitMQDispatcher {
+	return &RabbitMQDispatcher{
+		consumer: consumer,
 	}
 }
 
-func (d *JSONDispatcher) Start(ctx context.Context) <-chan domain.Job {
-	d.wg.Add(1)
-	go d.poll(ctx)
-	return d.jobs
-}
-
-func (d *JSONDispatcher) Stop() {
-	d.once.Do(func() {
-		close(d.stopCh)
-		d.wg.Wait()   // Wait for poll goroutine to exit
-		close(d.jobs) // Safe to close now - poll has exited
-	})
-}
-
-func (d *JSONDispatcher) poll(ctx context.Context) {
-	defer d.wg.Done()
-	ticker := time.NewTicker(d.pollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-d.stopCh:
-			return
-		case <-ticker.C:
-			d.fetchAndDispatch()
-		}
-	}
-}
-
-func (d *JSONDispatcher) fetchAndDispatch() {
-	// Read jobs from JSON file
-	file, err := os.Open("../../data/jobs.json")
-	if err != nil {
-		return // Log error in production
-	}
-	defer file.Close()
-	var jobs []domain.Job
-	if err := json.NewDecoder(file).Decode(&jobs); err != nil {
-		return
-	}
-	// Find pending jobs and send to channel
-	for _, job := range jobs {
-		if job.Status == domain.JobStatusPending {
-			d.jobs <- job // Send to workers
-		}
-	}
+func (d *RabbitMQDispatcher) Start(ctx context.Context) (<-chan queue.ReceivedJob, error) {
+	return d.consumer.ConsumeJobs(ctx)
 }

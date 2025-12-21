@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/domain"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/executor"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/queue"
 )
 
 var ErrWorkerPanic = errors.New("worker panic")
@@ -29,7 +31,7 @@ func NewWorker(id int, jobExecutor executor.JobExecutor, healthCheckInterval tim
 	}
 }
 
-func (w *Worker) Start(ctx context.Context, jobs <-chan domain.Job, wg *sync.WaitGroup, results chan<- WorkerResult, healthCheck chan<- HealthCheck) {
+func (w *Worker) Start(ctx context.Context, jobs <-chan queue.ReceivedJob, wg *sync.WaitGroup, results chan<- WorkerResult, healthCheck chan<- HealthCheck, inprogress chan<- queue.InProgressMessage) {
 	defer wg.Done()
 	ticker := time.NewTicker(w.healthCheckInterval)
 	defer ticker.Stop()
@@ -44,25 +46,54 @@ func (w *Worker) Start(ctx context.Context, jobs <-chan domain.Job, wg *sync.Wai
 				WorkerID:  w.idStr,
 				Timestamp: now,
 			}
-		case job, ok := <-jobs:
+		case receivedJob, ok := <-jobs:
 			if !ok {
 				return // Channel closed
 			}
 
+			// Convert payload to domain.Job (reconstruct what we need for execution)
+			var job domain.Job
+			if err := json.Unmarshal(receivedJob.Payload, &job.Payload); err != nil {
+				// Fatal payload error - Nack without requeue
+				results <- WorkerResult{
+					JobID:    receivedJob.JobID,
+					Status:   domain.JobStatusFailed,
+					Message:  fmt.Sprintf("payload unmarshal error: %v", err),
+					WorkerID: w.idStr,
+				}
+				receivedJob.Nack(false)
+				continue
+			}
+			job.ID = receivedJob.JobID
+			job.Type = receivedJob.Type
+			job.CorrelationID = receivedJob.CorrelationID
+			// Note: We don't have full DB record here, just what was in queue.
+			// Executor expects domain.Job.
+
+			inprogress <- queue.InProgressMessage{
+				JobID:         job.ID,
+				CorrelationID: job.CorrelationID,
+				WorkerID:      w.idStr,
+			}
+
 			if err := w.executeJob(ctx, job); err != nil {
 				results <- WorkerResult{
-					JobID:    job.ID.String(),
-					Status:   string(domain.JobStatusFailed),
+					JobID:    job.ID,
+					Status:   domain.JobStatusFailed,
 					Message:  err.Error(),
 					WorkerID: w.idStr,
 				}
+				// Worker always Acks the message because it has been processed (successfully or not).
+				// The Result Handler will decide whether to re-queue (retry) based on the failure result.
+				receivedJob.Ack()
 			} else {
 				results <- WorkerResult{
-					JobID:    job.ID.String(),
-					Status:   string(domain.JobStatusCompleted),
+					JobID:    job.ID,
+					Status:   domain.JobStatusCompleted,
 					Message:  "Job completed successfully",
 					WorkerID: w.idStr,
 				}
+				receivedJob.Ack()
 			}
 		}
 	}

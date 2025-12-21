@@ -1,129 +1,151 @@
 package service
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
-	"os"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/domain"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/queue"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/repository"
 )
 
 // Job service - business logic layer
-// TODO: Implement in Phase 2
 
-var ErrJobNotFound = errors.New("job not found")
+type JobService interface {
+	ListJobs(ctx context.Context, opts domain.ListJobsOptions) ([]domain.Job, int, error)
+	GetJob(ctx context.Context, id string) (*domain.Job, error)
+	CreateJob(ctx context.Context, job domain.Job) (*domain.Job, error)
+	UpdateJobStatus(ctx context.Context, id string, status domain.JobStatus) (*domain.Job, error)
+	DeleteJob(ctx context.Context, id string) error
+}
 
-func ListJobs() ([]domain.Job, int, error) {
-	jobs := []domain.Job{}
-	file, err := os.Open("../../data/jobs.json")
+type jobService struct {
+	repo      repository.JobRepository
+	publisher *queue.Publisher
+}
+
+func NewJobService(repo repository.JobRepository, publisher *queue.Publisher) JobService {
+	return &jobService{
+		repo:      repo,
+		publisher: publisher,
+	}
+}
+
+func (s *jobService) ListJobs(ctx context.Context, opts domain.ListJobsOptions) ([]domain.Job, int, error) {
+	// Business logic could go here:
+	// - Validate options
+	// - Apply default limits
+	// - Check user permissions
+	// - Add caching
+
+	// Apply sensible defaults
+	if opts.Limit <= 0 {
+		opts.Limit = 10
+	}
+	if opts.Limit > 100 {
+		opts.Limit = 100 // Max limit to prevent abuse
+	}
+
+	return s.repo.List(ctx, opts)
+}
+
+func (s *jobService) GetJob(ctx context.Context, id string) (*domain.Job, error) {
+	jobID, err := uuid.Parse(id)
 	if err != nil {
-		return nil, 0, err
+		return nil, ErrInvalidJobID
 	}
-	defer file.Close()
 
-	if err := json.NewDecoder(file).Decode(&jobs); err != nil {
-		return nil, 0, err
-	}
-	return jobs, len(jobs), nil
-}
-
-func GetJob(id string) (domain.Job, error) {
-	jobs, _, err := ListJobs()
+	job, err := s.repo.GetByID(ctx, jobID)
 	if err != nil {
-		return domain.Job{}, err
-	}
-	for _, job := range jobs {
-		if job.ID.String() == id {
-			return job, nil
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, ErrJobNotFound
 		}
+		return nil, err
 	}
-	return domain.Job{}, ErrJobNotFound
+
+	return job, nil
 }
 
-func FilterJobsByStatus(jobs []domain.Job, status string) ([]domain.Job, int) {
-	filteredJobs := []domain.Job{}
-	for _, job := range jobs {
-		if job.Status == domain.JobStatus(status) {
-			filteredJobs = append(filteredJobs, job)
-		}
-	}
-	return filteredJobs, len(filteredJobs)
-}
-
-func FilterJobsByType(jobs []domain.Job, jobType string) ([]domain.Job, int) {
-	filteredJobs := []domain.Job{}
-	for _, job := range jobs {
-		if job.Type == domain.JobType(jobType) {
-			filteredJobs = append(filteredJobs, job)
-		}
-	}
-	return filteredJobs, len(filteredJobs)
-}
-
-func CreateJob(job domain.Job) (domain.Job, error) {
+func (s *jobService) CreateJob(ctx context.Context, job domain.Job) (*domain.Job, error) {
+	// Business logic: set defaults and generate IDs
 	now := time.Now()
 	job.ID = uuid.New()
 	job.Status = domain.JobStatusPending
 	job.CreatedAt = &now
 	job.UpdatedAt = &now
 	job.CorrelationID = uuid.New()
-	jobs, _, err := ListJobs()
-	if err != nil {
-		return domain.Job{}, err
-	}
-	jobs = append(jobs, job)
+	job.RetryCount = 0
 
-	if err := save(jobs); err != nil {
-		return domain.Job{}, err
+	if job.MaxRetries == 0 {
+		job.MaxRetries = 3 // Default max retries
+	}
+
+	if err := s.repo.Create(ctx, &job); err != nil {
+		return nil, err
+	}
+
+	// If the job is scheduled for immediate execution (ScheduledAt is nil), publish it to the queue
+	if job.ScheduledAt == nil {
+		msg := queue.JobMessage{
+			JobID:         job.ID,
+			Type:          job.Type,
+			Payload:       job.Payload,
+			RetryCount:    job.RetryCount,
+			MaxRetries:    job.MaxRetries,
+			CorrelationID: job.CorrelationID,
+		}
+
+		if err := s.publisher.PublishJob(ctx, msg); err != nil {
+			// Note: The job is saved in DB but failed to publish.
+			// A reliable system would have a recovery mechanism (like the scheduler picking up stuck pending jobs).
+			return nil, fmt.Errorf("job created but failed to publish: %w", err)
+		}
+	}
+
+	return &job, nil
+}
+
+func (s *jobService) UpdateJobStatus(ctx context.Context, id string, status domain.JobStatus) (*domain.Job, error) {
+	jobID, err := uuid.Parse(id)
+	if err != nil {
+		return nil, ErrInvalidJobID
+	}
+
+	// Get existing job
+	job, err := s.repo.GetByID(ctx, jobID)
+	if err != nil {
+		return nil, ErrJobNotFound
+	}
+
+	// Business logic: validate status transitions
+	// (could add state machine logic here)
+	now := time.Now()
+	job.Status = status
+	job.UpdatedAt = &now
+
+	// Set timestamps based on status
+	if status == domain.JobStatusProcessing && job.StartedAt == nil {
+		job.StartedAt = &now
+	}
+	if status == domain.JobStatusCompleted || status == domain.JobStatusFailed {
+		job.CompletedAt = &now
+	}
+
+	if err := s.repo.Update(ctx, job); err != nil {
+		return nil, err
 	}
 
 	return job, nil
 }
 
-func UpdateJobStatus(id string, status domain.JobStatus) (domain.Job, error) {
-	jobs, _, err := ListJobs()
+func (s *jobService) DeleteJob(ctx context.Context, id string) error {
+	jobID, err := uuid.Parse(id)
 	if err != nil {
-		return domain.Job{}, err
+		return ErrInvalidJobID
 	}
-	for i, job := range jobs {
-		if job.ID.String() == id {
-			jobs[i].Status = status
-			if err := save(jobs); err != nil {
-				return domain.Job{}, err
-			}
-			return jobs[i], nil
-		}
-	}
-	return domain.Job{}, nil
-}
 
-func DeleteJob(id string) error {
-	jobs, _, err := ListJobs()
-	if err != nil {
-		return err
-	}
-	for i, job := range jobs {
-		if job.ID.String() == id {
-			jobs = append(jobs[:i], jobs[i+1:]...)
-			if err := save(jobs); err != nil {
-				return err
-			}
-			return nil
-		}
-	}
-	return nil
-}
-
-func save(jobs []domain.Job) error {
-	file, err := os.Create("../../data/jobs.json")
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if err := json.NewEncoder(file).Encode(jobs); err != nil {
-		return err
-	}
-	return nil
+	return s.repo.Delete(ctx, jobID)
 }
