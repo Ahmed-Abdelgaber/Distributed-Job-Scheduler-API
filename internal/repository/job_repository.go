@@ -18,6 +18,7 @@ import (
 type JobRepository interface {
 	List(ctx context.Context, opts domain.ListJobsOptions) ([]domain.Job, int, error)
 	GetByID(ctx context.Context, jobID uuid.UUID) (*domain.Job, error)
+	ListScheduled(ctx context.Context) ([]domain.Job, error)
 	Create(ctx context.Context, job *domain.Job) error
 	Update(ctx context.Context, job *domain.Job) error
 	Delete(ctx context.Context, jobID uuid.UUID) error
@@ -32,14 +33,9 @@ func NewJobRepository(pool *pgxpool.Pool) JobRepository {
 	return &jobRepository{pool: pool}
 }
 
-// ... (existing methods omitted for brevity in prompt, but handled by tool) ...
-
 func (r *jobRepository) List(ctx context.Context, opts domain.ListJobsOptions) ([]domain.Job, int, error) {
 	// Build query dynamically with proper parameter numbering
-	baseQuery := `SELECT id, type, status, payload, scheduled_at, started_at, 
-		completed_at, deleted_at, retry_count, max_retries, error_message, 
-		correlation_id, created_at, updated_at 
-		FROM jobs WHERE deleted_at IS NULL`
+	baseQuery := buildListQuery()
 
 	countQuery := `SELECT COUNT(*) FROM jobs WHERE deleted_at IS NULL`
 
@@ -85,33 +81,9 @@ func (r *jobRepository) List(ctx context.Context, opts domain.ListJobsOptions) (
 	}
 	defer rows.Close()
 
-	jobs := []domain.Job{}
-	for rows.Next() {
-		var job domain.Job
-		err := rows.Scan(
-			&job.ID,
-			&job.Type,
-			&job.Status,
-			&job.Payload,
-			&job.ScheduledAt,
-			&job.StartedAt,
-			&job.CompletedAt,
-			&job.DeletedAt,
-			&job.RetryCount,
-			&job.MaxRetries,
-			&job.ErrorMessage,
-			&job.CorrelationID,
-			&job.CreatedAt,
-			&job.UpdatedAt,
-		)
-		if err != nil {
-			return nil, 0, fmt.Errorf("scan failed: %w", err)
-		}
-		jobs = append(jobs, job)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("rows iteration error: %w", err)
+	jobs, err := buildListResponse(rows)
+	if err != nil {
+		return nil, 0, fmt.Errorf("build list response failed: %w", err)
 	}
 
 	return jobs, total, nil
@@ -147,6 +119,24 @@ func (r *jobRepository) GetByID(ctx context.Context, jobID uuid.UUID) (*domain.J
 		return nil, fmt.Errorf("%w: %v", ErrDatabase, err)
 	}
 	return &job, nil
+}
+
+func (r *jobRepository) ListScheduled(ctx context.Context) ([]domain.Job, error) {
+	query := buildListQuery()
+	query += " AND status = $1"
+	args := []interface{}{domain.JobStatusScheduled}
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list scheduled query failed: %w", err)
+	}
+	defer rows.Close()
+
+	jobs, err := buildListResponse(rows)
+	if err != nil {
+		return nil, fmt.Errorf("build list response failed: %w", err)
+	}
+	return jobs, nil
 }
 
 func (r *jobRepository) Create(ctx context.Context, job *domain.Job) error {
@@ -208,4 +198,39 @@ func (r *jobRepository) UpdateStatus(ctx context.Context, jobID uuid.UUID, statu
 
 	_, err := r.pool.Exec(ctx, query, jobID, status)
 	return err
+}
+
+func buildListQuery() string {
+	return `SELECT id, type, status, payload, scheduled_at, started_at, 
+		completed_at, deleted_at, retry_count, max_retries, error_message, 
+		correlation_id, created_at, updated_at 
+		FROM jobs WHERE deleted_at IS NULL`
+}
+
+func buildListResponse(rows pgx.Rows) ([]domain.Job, error) {
+	var jobs []domain.Job
+	for rows.Next() {
+		var job domain.Job
+		err := rows.Scan(
+			&job.ID,
+			&job.Type,
+			&job.Status,
+			&job.Payload,
+			&job.ScheduledAt,
+			&job.StartedAt,
+			&job.CompletedAt,
+			&job.DeletedAt,
+			&job.RetryCount,
+			&job.MaxRetries,
+			&job.ErrorMessage,
+			&job.CorrelationID,
+			&job.CreatedAt,
+			&job.UpdatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, nil
 }

@@ -2,6 +2,8 @@ package observer
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/domain"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/queue"
@@ -81,6 +83,35 @@ func (s *ObserverService) HandleResult(ctx context.Context, msg queue.ResultMess
 	errMsg := msg.ErrorMessage
 	job.ErrorMessage = &errMsg
 	return s.jobRepo.Update(ctx, job)
+}
+
+func (s *ObserverService) HandleScheduledJobs(ctx context.Context) error {
+	jobs, err := s.jobRepo.ListScheduled(ctx)
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("Found", len(jobs), "scheduled jobs")
+
+	for _, job := range jobs {
+		if job.ScheduledAt.After(time.Now()) {
+			continue
+		}
+		fmt.Println("Publishing job:", job.ID)
+		err := s.publisher.PublishJob(ctx, queue.JobMessage{
+			JobID:         job.ID,
+			Type:          job.Type,
+			Payload:       job.Payload,
+			RetryCount:    job.RetryCount,
+			MaxRetries:    job.MaxRetries,
+			CorrelationID: job.CorrelationID,
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (s *ObserverService) HandleHealthCheck(ctx context.Context, msg queue.HealthCheckMessage) error {

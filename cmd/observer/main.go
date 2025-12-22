@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/handler"
@@ -135,6 +136,24 @@ func main() {
 				} else {
 					// log.Printf("Job %s status updated: success=%v", msg.JobID, msg.Success)
 					msg.Ack()
+				}
+			}
+		}
+	}()
+
+	observerWg.Add(1)
+	go func() {
+		defer observerWg.Done()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		log.Println("Listening for Scheduled events...")
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := obsService.HandleScheduledJobs(ctx); err != nil {
+					log.Printf("Failed to handle Scheduled job: %v", err)
 				}
 			}
 		}
