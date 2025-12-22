@@ -11,6 +11,8 @@ import (
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/domain"
 )
 
+// ... (omitted)
+
 // Job repository - database access layer for jobs
 
 type JobRepository interface {
@@ -19,6 +21,7 @@ type JobRepository interface {
 	Create(ctx context.Context, job *domain.Job) error
 	Update(ctx context.Context, job *domain.Job) error
 	Delete(ctx context.Context, jobID uuid.UUID) error
+	UpdateStatus(ctx context.Context, jobID uuid.UUID, status domain.JobStatus) error
 }
 
 type jobRepository struct {
@@ -28,6 +31,8 @@ type jobRepository struct {
 func NewJobRepository(pool *pgxpool.Pool) JobRepository {
 	return &jobRepository{pool: pool}
 }
+
+// ... (existing methods omitted for brevity in prompt, but handled by tool) ...
 
 func (r *jobRepository) List(ctx context.Context, opts domain.ListJobsOptions) ([]domain.Job, int, error) {
 	// Build query dynamically with proper parameter numbering
@@ -185,5 +190,22 @@ func (r *jobRepository) Delete(ctx context.Context, jobID uuid.UUID) error {
 	// Soft delete
 	query := `UPDATE jobs SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`
 	_, err := r.pool.Exec(ctx, query, jobID)
+	return err
+}
+
+func (r *jobRepository) UpdateStatus(ctx context.Context, jobID uuid.UUID, status domain.JobStatus) error {
+	var query string
+	switch status {
+	case domain.JobStatusProcessing:
+		query = `UPDATE jobs SET status = $2, started_at = NOW(), updated_at = NOW() WHERE id = $1`
+	case domain.JobStatusCompleted:
+		query = `UPDATE jobs SET status = $2, completed_at = NOW(), updated_at = NOW() WHERE id = $1`
+	case domain.JobStatusFailed:
+		query = `UPDATE jobs SET status = $2, updated_at = NOW() WHERE id = $1`
+	default:
+		query = `UPDATE jobs SET status = $2, updated_at = NOW() WHERE id = $1`
+	}
+
+	_, err := r.pool.Exec(ctx, query, jobID, status)
 	return err
 }

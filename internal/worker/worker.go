@@ -31,7 +31,7 @@ func NewWorker(id int, jobExecutor executor.JobExecutor, healthCheckInterval tim
 	}
 }
 
-func (w *Worker) Start(ctx context.Context, jobs <-chan queue.ReceivedJob, wg *sync.WaitGroup, results chan<- WorkerResult, healthCheck chan<- HealthCheck, inprogress chan<- queue.InProgressMessage) {
+func (w *Worker) Start(ctx context.Context, jobs <-chan queue.ReceivedJob, wg *sync.WaitGroup, results chan<- WorkerResult, healthCheck chan<- domain.HealthCheckRecord, inprogress chan<- queue.InProgressMessage) {
 	defer wg.Done()
 	ticker := time.NewTicker(w.healthCheckInterval)
 	defer ticker.Stop()
@@ -42,7 +42,7 @@ func (w *Worker) Start(ctx context.Context, jobs <-chan queue.ReceivedJob, wg *s
 			return
 		case <-ticker.C:
 			now := time.Now()
-			healthCheck <- HealthCheck{
+			healthCheck <- domain.HealthCheckRecord{
 				WorkerID:  w.idStr,
 				Timestamp: now,
 			}

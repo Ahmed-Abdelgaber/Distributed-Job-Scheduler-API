@@ -32,3 +32,9 @@ type InProgressMessage struct {
 	CorrelationID uuid.UUID `json:"correlation_id"`
 	WorkerID      string    `json:"worker_id"`
 }
+
+type HealthCheckMessage struct {
+	WorkerID  string    `json:"worker_id"`
+	Timestamp time.Time `json:"timestamp"`
+	Status    string    `json:"status"` // "ONLINE", "BUSY", etc.
+}

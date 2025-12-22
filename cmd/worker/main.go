@@ -3,15 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"os/signal"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
-
-	"github.com/hashicorp/go-set/v3"
 
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/config"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/domain"
@@ -25,10 +21,9 @@ func main() {
 	cfg := config.LoadWorkerConfig()
 
 	results := make(chan worker.WorkerResult)
-	healthCheck := make(chan worker.HealthCheck)
+	healthCheck := make(chan domain.HealthCheckRecord)
 	inprogress := make(chan queue.InProgressMessage)
 	ctx, cancel := context.WithCancel(context.Background())
-	var stuckCount atomic.Int32
 
 	// Connect to RabbitMQ
 	rabbitMQ, err := queue.NewRabbitMQ()
@@ -150,14 +145,10 @@ func main() {
 		}
 	}()
 
-	// Health monitor goroutine
+	// Health publisher goroutine
 	internalWg.Add(1)
 	go func() {
 		defer internalWg.Done()
-		stuckWorkers := set.New[string](cfg.WorkerCount)
-		lastSeen := make(map[string]time.Time)
-		checkTicker := time.NewTicker(cfg.StuckCheckInterval)
-		defer checkTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
@@ -166,43 +157,15 @@ func main() {
 				if !ok {
 					return
 				}
-				// Worker reported in - mark as healthy
-				lastSeen[message.WorkerID] = time.Now()
-				stuckWorkers.Remove(message.WorkerID)
-			case <-checkTicker.C:
-				// Check who hasn't reported in
-				for id, last := range lastSeen {
-					if time.Since(last) > cfg.StuckThreshold {
-						stuckWorkers.Insert(id)
-					}
+				err := publisher.PublishHealth(context.Background(), queue.HealthCheckMessage{
+					WorkerID:  message.WorkerID,
+					Timestamp: message.Timestamp,
+					Status:    "ONLINE",
+				})
+				if err != nil {
+					fmt.Printf("Failed to publish health check for worker %s: %v\n", message.WorkerID, err)
 				}
-				stuckCount.Store(int32(stuckWorkers.Size()))
 			}
-		}
-	}()
-
-	// HTTP server with graceful shutdown
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		stuck := stuckCount.Load()
-		if stuck >= 1 {
-			w.WriteHeader(http.StatusServiceUnavailable) // 503
-			fmt.Fprintf(w, "{\"status\":\"unhealthy\",\"stuck\":%d}\n", stuck)
-		} else {
-			w.WriteHeader(http.StatusOK)
-			fmt.Fprintf(w, "{\"status\":\"healthy\",\"stuck\":%d}\n", stuck)
-		}
-	})
-
-	server := &http.Server{
-		Addr:    cfg.HealthPort,
-		Handler: mux,
-	}
-
-	// Start HTTP server in goroutine
-	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			fmt.Printf("Health server error: %v\n", err)
 		}
 	}()
 
@@ -227,16 +190,12 @@ func main() {
 	// 4. Now safe to close result channels - workers have exited
 	close(results)
 	close(healthCheck)
+	close(inprogress)
 
 	// 5. Wait for internal goroutines to finish draining
 	internalWg.Wait()
 
-	// 6. Graceful HTTP server shutdown with timeout
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		fmt.Printf("HTTP server shutdown error: %v\n", err)
-	}
+	// 6. Graceful HTTP server shutdown (REMOVED)
 
 	fmt.Println("Done")
 }

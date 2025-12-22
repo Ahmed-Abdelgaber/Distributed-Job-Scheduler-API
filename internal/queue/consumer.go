@@ -50,9 +50,27 @@ func (r *ReceivedInProgress) Nack(requeue bool) error {
 	return r.delivery.Nack(false, requeue)
 }
 
+type ReceivedHealth struct {
+	HealthCheckMessage
+	delivery amqp.Delivery
+}
+
+func (r *ReceivedHealth) Ack() error {
+	return r.delivery.Ack(false)
+}
+
+func (r *ReceivedHealth) Nack(requeue bool) error {
+	return r.delivery.Nack(false, requeue)
+}
+
 // Consumer handles consuming messages from RabbitMQ
 type Consumer struct {
 	channel *amqp.Channel
+}
+
+// Close closes the consumer channel
+func (c *Consumer) Close() error {
+	return c.channel.Close()
 }
 
 // NewConsumer creates a new consumer
@@ -202,7 +220,7 @@ func (c *Consumer) ConsumeResults(ctx context.Context) (<-chan ReceivedResult, e
 	return out, nil
 }
 
-func (c *Consumer) ConsumeInProgress(ctx context.Context) (<-chan InProgressMessage, error) {
+func (c *Consumer) ConsumeInProgress(ctx context.Context) (<-chan ReceivedInProgress, error) {
 	msgs, err := c.channel.Consume(
 		QueueInProgress, // queue
 		"",              // consumer
@@ -216,7 +234,7 @@ func (c *Consumer) ConsumeInProgress(ctx context.Context) (<-chan InProgressMess
 		return nil, fmt.Errorf("failed to register in progress consumer: %w", err)
 	}
 
-	out := make(chan InProgressMessage)
+	out := make(chan ReceivedInProgress)
 
 	go func() {
 		defer close(out)
@@ -239,7 +257,7 @@ func (c *Consumer) ConsumeInProgress(ctx context.Context) (<-chan InProgressMess
 				}
 
 				select {
-				case out <- inProgressMsg:
+				case out <- ReceivedInProgress{InProgressMessage: inProgressMsg, delivery: msg}:
 				case <-ctx.Done():
 					return
 				}
@@ -250,7 +268,50 @@ func (c *Consumer) ConsumeInProgress(ctx context.Context) (<-chan InProgressMess
 	return out, nil
 }
 
-// Close closes the consumer channel
-func (c *Consumer) Close() error {
-	return c.channel.Close()
+func (c *Consumer) ConsumeHealthCheck(ctx context.Context) (<-chan ReceivedHealth, error) {
+	msgs, err := c.channel.Consume(
+		QueueHealth, // queue
+		"",          // consumer
+		false,       // auto-ack
+		false,       // exclusive
+		false,       // no-local
+		false,       // no-wait
+		nil,         // args
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register health consumer: %w", err)
+	}
+
+	out := make(chan ReceivedHealth)
+
+	go func() {
+		defer close(out)
+		log.Println("Started consuming health...")
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-msgs:
+				if !ok {
+					return
+				}
+
+				var healthMsg HealthCheckMessage
+				if err := json.Unmarshal(msg.Body, &healthMsg); err != nil {
+					log.Printf("Error unmarshaling health message: %v", err)
+					msg.Nack(false, false)
+					continue
+				}
+
+				select {
+				case out <- ReceivedHealth{HealthCheckMessage: healthMsg, delivery: msg}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+
+	return out, nil
 }
