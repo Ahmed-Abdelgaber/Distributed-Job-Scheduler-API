@@ -1,0 +1,345 @@
+openapi: 3.0.3
+info:
+  title: Distributed Job Scheduler API
+  description: |
+    A production-grade, scalable job scheduling system built with Go. 
+    Accepts job requests via REST API, queues them in RabbitMQ for distributed processing, 
+    executes them concurrently using worker pools, and stores execution logs and metadata in PostgreSQL.
+  version: 1.0.0
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+  contact:
+    name: API Support
+    url: https://github.com/mr-gaber/Distributed-Job-Scheduler-API
+
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local development server
+  - url: https://api.example.com/api/v1
+    description: Production server
+
+tags:
+  - name: jobs
+    description: Job management operations
+  - name: health
+    description: Health check endpoints
+
+paths:
+  /health:
+    get:
+      tags:
+        - health
+      summary: Health check
+      description: Returns the health status of the API server
+      operationId: healthCheck
+      responses:
+        '200':
+          description: API is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: OK
+
+  /jobs:
+    post:
+      tags:
+        - jobs
+      summary: Create a new job
+      description: Creates a new job and queues it for execution
+      operationId: createJob
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobRequest'
+      responses:
+        '201':
+          description: Job created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+    get:
+      tags:
+        - jobs
+      summary: List jobs
+      description: Returns a paginated list of jobs with optional filtering
+      operationId: listJobs
+      parameters:
+        - name: status
+          in: query
+          description: Filter by job status
+          schema:
+            type: string
+            enum: [pending, scheduled, processing, completed, failed, cancelled]
+        - name: type
+          in: query
+          description: Filter by job type
+          schema:
+            type: string
+            enum: [webhook, email]
+        - name: limit
+          in: query
+          description: Number of jobs to return (max 100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+        - name: offset
+          in: query
+          description: Number of jobs to skip
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListJobsResponse'
+        '400':
+          description: Invalid query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /jobs/{id}:
+    get:
+      tags:
+        - jobs
+      summary: Get job by ID
+      description: Returns a single job by its ID
+      operationId: getJob
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Job ID (UUID)
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '404':
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+    put:
+      tags:
+        - jobs
+      summary: Update job status
+      description: Updates the status of an existing job
+      operationId: updateJobStatus
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Job ID (UUID)
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [pending, scheduled, processing, completed, failed, cancelled]
+              required:
+                - status
+      responses:
+        '200':
+          description: Job status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobResponse'
+        '404':
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+    delete:
+      tags:
+        - jobs
+      summary: Cancel job
+      description: Cancels (soft delete) a pending job
+      operationId: deleteJob
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Job ID (UUID)
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Job cancelled successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: OK
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  schemas:
+    CreateJobRequest:
+      type: object
+      required:
+        - type
+        - payload
+      properties:
+        type:
+          type: string
+          enum: [webhook, email]
+          description: Type of job to execute
+        payload:
+          type: object
+          description: Job-specific payload (varies by type)
+          example:
+            url: https://example.com/webhook
+            method: POST
+            body:
+              message: "Hello World"
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Optional scheduled execution time (ISO 8601)
+          example: "2026-01-09T12:00:00Z"
+        max_retries:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+          description: Maximum number of retry attempts on failure
+
+    Job:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique job identifier
+        type:
+          type: string
+          enum: [webhook, email]
+        status:
+          type: string
+          enum: [pending, scheduled, processing, completed, failed, cancelled]
+        payload:
+          type: object
+          description: Job-specific payload
+        scheduled_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        retry_count:
+          type: integer
+          description: Number of retry attempts made
+        max_retries:
+          type: integer
+        error_message:
+          type: string
+          nullable: true
+          description: Error message if job failed
+        correlation_id:
+          type: string
+          format: uuid
+          description: Correlation ID for tracking
+
+    JobResponse:
+      type: object
+      properties:
+        job:
+          $ref: '#/components/schemas/Job'
+
+    ListJobsResponse:
+      type: object
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Job'
+        total:
+          type: integer
+          description: Total number of jobs matching the filter
+        limit:
+          type: integer
+        offset:
+          type: integer
+        has_more:
+          type: boolean
+          description: Whether there are more jobs beyond the current page
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Error message

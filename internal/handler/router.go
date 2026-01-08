@@ -6,10 +6,20 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/pkg/logger"
 )
 
-func SetupRouter(jobHandler *JobHandler) *gin.Engine {
-	router := gin.Default()
+func SetupRouter(jobHandler *JobHandler, log *logger.Logger) *gin.Engine {
+	// Set Gin to release mode in production
+	gin.SetMode(gin.ReleaseMode)
+
+	router := gin.New()
+
+	// Add recovery middleware
+	router.Use(gin.Recovery())
+
+	// Add structured logging middleware
+	router.Use(logger.GinMiddleware(log))
 
 	// Register routes
 	api := router.Group("/api/v1")

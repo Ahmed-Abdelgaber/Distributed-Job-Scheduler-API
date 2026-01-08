@@ -10,14 +10,17 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: jobscheduler
     ports:
-      - "5432:5432"
+      - "5433:5432" # External 5433 to avoid conflict with local PostgreSQL
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./migrations/initialQuery.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U postgres" ]
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - jobscheduler-network
 
   # RabbitMQ message broker
   rabbitmq:
@@ -27,8 +30,8 @@ services:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
     ports:
-      - "5672:5672" # AMQP protocol
-      - "15672:15672" # Management UI
+      - "5673:5672" # AMQP protocol (external 5673 to avoid conflict)
+      - "15673:15672" # Management UI (external 15673)
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
@@ -36,11 +39,105 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-  # API server
-  # api:
+    networks:
+      - jobscheduler-network
 
-  # Worker service
-  # worker:
+  # API server
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: jobscheduler-api
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: password
+      DATABASE_NAME: jobscheduler
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/api/v1/health" ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - jobscheduler-network
+
+  # Observer service
+  observer:
+    build:
+      context: .
+      dockerfile: Dockerfile.observer
+    container_name: jobscheduler-observer
+    ports:
+      - "8081:8081"
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: password
+      DATABASE_NAME: jobscheduler
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8081/health" ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - jobscheduler-network
+
+  # Worker service (scale with --scale worker=N)
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: password
+      DATABASE_NAME: jobscheduler
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: guest
+      RABBITMQ_PASSWORD: guest
+      WORKER_COUNT: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    deploy:
+      replicas: 3 # Run 3 worker instances by default
+    restart: unless-stopped
+    networks:
+      - jobscheduler-network
+
+networks:
+  jobscheduler-network:
+    driver: bridge
 
 volumes:
   postgres_data:

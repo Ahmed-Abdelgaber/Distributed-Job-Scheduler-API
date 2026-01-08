@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/signal"
 	"sync"
@@ -14,11 +13,19 @@ import (
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/executor"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/queue"
 	"github.com/mr-gaber/Distributed-Job-Scheduler-API/internal/worker"
+	"github.com/mr-gaber/Distributed-Job-Scheduler-API/pkg/logger"
 )
 
 func main() {
+	// Initialize logger
+	isDevelopment := os.Getenv("SERVER_ENV") != "production"
+	log := logger.New(isDevelopment)
+
+	log.Info("Starting Worker service...")
+
 	// Load configuration
 	cfg := config.LoadWorkerConfig()
+	log.WithField("worker_count", cfg.WorkerCount).Info("Worker configuration loaded")
 
 	results := make(chan worker.WorkerResult)
 	healthCheck := make(chan domain.HealthCheckRecord)
@@ -28,36 +35,32 @@ func main() {
 	// Connect to RabbitMQ
 	rabbitMQ, err := queue.NewRabbitMQ()
 	if err != nil {
-		fmt.Printf("Failed to connect to RabbitMQ: %v\n", err)
-		os.Exit(1)
+		log.Fatal("Failed to connect to RabbitMQ", err)
 	}
 	defer rabbitMQ.Close()
+	log.Info("RabbitMQ connection established")
 
 	// Create Consumer
-	// Use WorkerCount as prefetch value for optimal parallel processing
 	consumer, err := queue.NewConsumer(rabbitMQ, cfg.WorkerCount)
 	if err != nil {
-		fmt.Printf("Failed to create consumer: %v\n", err)
-		os.Exit(1)
+		log.Fatal("Failed to create consumer", err)
 	}
 	defer consumer.Close()
 
 	// Create Publisher
 	publisher, err := queue.NewPublisher(rabbitMQ)
 	if err != nil {
-		fmt.Printf("Failed to create publisher: %v\n", err)
-		os.Exit(1)
+		log.Fatal("Failed to create publisher", err)
 	}
 	defer publisher.Close()
 
 	// Create dispatcher
-	// Note: RabbitMQDispatcher doesn't use PollBuffer, RabbitMQ handles buffering.
 	dispatcher := worker.NewRabbitMQDispatcher(consumer)
 	jobs, err := dispatcher.Start(ctx)
 	if err != nil {
-		fmt.Printf("Failed to start dispatcher: %v\n", err)
-		os.Exit(1)
+		log.Fatal("Failed to start dispatcher", err)
 	}
+	log.Info("Job dispatcher started")
 
 	// Create executor
 	webhookExecutor := executor.NewWebhookJobExecutor()
@@ -69,6 +72,7 @@ func main() {
 		w := worker.NewWorker(i, webhookExecutor, cfg.HealthCheckInterval)
 		go w.Start(ctx, jobs, &workerWg, results, healthCheck, inprogress)
 	}
+	log.WithField("worker_count", cfg.WorkerCount).Info("Workers started")
 
 	// WaitGroup for internal goroutines
 	var internalWg sync.WaitGroup
@@ -95,9 +99,16 @@ func main() {
 							WorkerID:     result.WorkerID,
 						})
 						if err != nil {
-							fmt.Printf("Failed to publish result for job %s: %v\n", result.JobID, err)
+							log.WithFields(map[string]interface{}{
+								"job_id":    result.JobID,
+								"worker_id": result.WorkerID,
+							}).Error("Failed to publish result", err)
 						} else {
-							fmt.Printf("Job %s %s by worker %s\n", result.JobID, result.Status, result.WorkerID)
+							log.WithFields(map[string]interface{}{
+								"job_id":    result.JobID,
+								"worker_id": result.WorkerID,
+								"status":    result.Status,
+							}).Info("Job result published")
 						}
 					default:
 						return
@@ -115,9 +126,16 @@ func main() {
 					WorkerID:     result.WorkerID,
 				})
 				if err != nil {
-					fmt.Printf("Failed to publish result for job %s: %v\n", result.JobID, err)
+					log.WithFields(map[string]interface{}{
+						"job_id":    result.JobID,
+						"worker_id": result.WorkerID,
+					}).Error("Failed to publish result", err)
 				} else {
-					fmt.Printf("Job %s %s by worker %s\n", result.JobID, result.Status, result.WorkerID)
+					log.WithFields(map[string]interface{}{
+						"job_id":    result.JobID,
+						"worker_id": result.WorkerID,
+						"status":    result.Status,
+					}).Info("Job result published")
 				}
 			}
 		}
@@ -137,9 +155,10 @@ func main() {
 				}
 				err := publisher.PublishInProgress(context.Background(), message)
 				if err != nil {
-					fmt.Printf("Failed to publish in-progress event for job %s: %v\n", message.JobID, err)
-				} else {
-					fmt.Printf("Job %s in progress by worker %s\n", message.JobID, message.WorkerID)
+					log.WithFields(map[string]interface{}{
+						"job_id":    message.JobID,
+						"worker_id": message.WorkerID,
+					}).Error("Failed to publish in-progress event", err)
 				}
 			}
 		}
@@ -163,39 +182,35 @@ func main() {
 					Status:    "ONLINE",
 				})
 				if err != nil {
-					fmt.Printf("Failed to publish health check for worker %s: %v\n", message.WorkerID, err)
+					log.WithField("worker_id", message.WorkerID).Error("Failed to publish health check", err)
 				}
 			}
 		}
 	}()
 
-	fmt.Printf("Worker started with %d workers. Press Ctrl+C to stop.\n", cfg.WorkerCount)
+	log.Infof("Worker service running with %d workers. Press Ctrl+C to stop.", cfg.WorkerCount)
 
 	// Wait for shutdown signal
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 
-	fmt.Println("Shutting down...")
+	log.Warn("Shutdown signal received, gracefully stopping workers...")
 
 	// 1. Cancel context to signal all goroutines to stop
 	cancel()
 
-	// 2. Stop dispatcher (RabbitMQ handles its own close if channels are derived, but we close via context cancel)
-	// RabbitMQDispatcher doesn't have a Stop() method because it relies on ctx.Done() in Consumer. Start returned just a channel.
-
-	// 3. Wait for all workers to finish processing
+	// 2. Wait for all workers to finish processing
 	workerWg.Wait()
+	log.Info("All workers stopped")
 
-	// 4. Now safe to close result channels - workers have exited
+	// 3. Close result channels
 	close(results)
 	close(healthCheck)
 	close(inprogress)
 
-	// 5. Wait for internal goroutines to finish draining
+	// 4. Wait for internal goroutines to finish draining
 	internalWg.Wait()
 
-	// 6. Graceful HTTP server shutdown (REMOVED)
-
-	fmt.Println("Done")
+	log.Info("Worker service shutdown complete")
 }
